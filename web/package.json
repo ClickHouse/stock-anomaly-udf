@@ -1,0 +1,31 @@
+{
+  "name": "anomaly-viewer",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint"
+  },
+  "dependencies": {
+    "@clickhouse/click-ui": "^0.4.0",
+    "@clickhouse/client": "^1.18.5",
+    "highcharts": "^12.6.0",
+    "highcharts-react-official": "^3.2.3",
+    "next": "16.2.6",
+    "react": "19.2.4",
+    "react-dom": "19.2.4",
+    "styled-components": "^6.4.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@types/styled-components": "^5.1.36",
+    "eslint": "^9",
+    "eslint-config-next": "16.2.6",
+    "eslint-plugin-click-ui": "file:../eslint-plugin-click-ui",
+    "typescript": "^5"
+  }
+}
