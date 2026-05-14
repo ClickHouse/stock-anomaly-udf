@@ -1,0 +1,30 @@
+# ----- node / next -----
+node_modules/
+.next/
+out/
+build/
+*.tsbuildinfo
+next-env.d.ts
+.pnp.*
+
+# ----- env / secrets -----
+.env
+.env.local
+.env.*.local
+.env.old_cluster
+
+# ----- python / notebooks -----
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+venv/
+
+# ----- artifacts -----
+*.log
+*.tmp
+.DS_Store
+
+# ----- editor -----
+.vscode/
+.idea/
