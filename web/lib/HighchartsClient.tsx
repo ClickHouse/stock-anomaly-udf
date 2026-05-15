@@ -15,6 +15,7 @@ function init() {
   Highcharts.setOptions({
     accessibility: { enabled: false },
     credits: { enabled: false },
+    time: { timezone: "America/New_York" },
     chart: {
       backgroundColor: "transparent",
       style: {

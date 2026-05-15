@@ -19,7 +19,6 @@ import json
 import os
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
@@ -234,11 +233,8 @@ def _explain(sym: str, t_ms: int) -> dict:
         return _CACHE[cache_key]
     window_news_ms = 2 * 60 * 60 * 1000     # ±2h news
     window_filing_ms = 48 * 60 * 60 * 1000  # ±48h filings
-    with ThreadPoolExecutor(max_workers=2) as ex:
-        f_news = ex.submit(_polygon_news, sym, t_ms, window_news_ms)
-        f_sec = ex.submit(_sec_filings, sym, t_ms, window_filing_ms)
-        news = f_news.result() or []
-        filings = f_sec.result() or []
+    news = _polygon_news(sym, t_ms, window_news_ms) or []
+    filings = _sec_filings(sym, t_ms, window_filing_ms) or []
     result = _classify(sym, t_ms, news, filings)
     if len(_CACHE) >= _CACHE_MAX:
         _CACHE.clear()

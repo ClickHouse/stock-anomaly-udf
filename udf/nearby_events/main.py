@@ -20,8 +20,9 @@ function:
   - Per-process LRU cache so a re-call with the same (sym, t, window) is
     free. Materialized views that hit this from every row will saturate
     the cache for hot symbols.
-  - Parallel fan-out via `ThreadPoolExecutor` — multiple `url()` calls
-    chained in SQL would serialize them.
+  - Sequential fan-out: Polygon News then SEC filings. Multiple `url()`
+    calls chained in SQL would serialize them too, but in-process we save
+    the SQL plumbing overhead.
 
 Input  (TabSeparated, one row per line):
     sym \\t t_ms \\t window_min
@@ -33,7 +34,6 @@ import json
 import os
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
@@ -154,10 +154,8 @@ def _events(sym: str, t_ms: int, window_min: int) -> list:
     cache_key = (sym, t_ms // 60000, window_min)  # minute-bucketed
     if cache_key in _CACHE:
         return _CACHE[cache_key]
-    with ThreadPoolExecutor(max_workers=2) as ex:
-        f_news = ex.submit(_polygon_news, sym, t_ms, window_ms)
-        f_sec = ex.submit(_sec_filings, sym, t_ms, window_ms)
-        events = (f_news.result() or []) + (f_sec.result() or [])
+    events = (_polygon_news(sym, t_ms, window_ms) or []) + \
+             (_sec_filings(sym, t_ms, window_ms) or [])
     # Dedupe by URL, sort chronologically, cap.
     seen = set()
     deduped = []

@@ -300,96 +300,6 @@ This query goes from ~1.7s (recomputing baselines inline as a CTE) to
 faster. The expensive part is materialized exactly once an hour instead
 of on every page load.
 
-## Adding live context with network UDFs (private beta)
-
-`embed_trade` is a self-contained model. It takes columns in, returns
-columns out, no network access required. That's the right shape for an
-ingest-path UDF: deterministic, cheap, no external dependencies that can
-break the pipeline.
-
-But once you have an anomalous trade flagged, the next question is
-"why?" *That* answer lives outside ClickHouse. Recent news, SEC
-filings, halt notices, social signals. To pull those in we need network
-access from the UDF.
-
-**Network-access executable UDFs are in private beta on ClickHouse
-Cloud.** Once enabled, the UDF runtime can make outbound HTTPS calls to
-any allowed host. We use it for two new UDFs in this repo:
-
-### `nearby_events`
-
-Given `(sym, t, window_min)`, fans out in parallel to two external
-sources and returns a JSON array of events near that trade time:
-
-1. **Polygon News API** (Polygon recently rebranded as **Massive**;
-   `api.polygon.io` endpoints still respond as before).
-2. **SEC EDGAR** (free, public, no API key).
-
-```sql
-SELECT
-    sym,
-    JSONLength(nearby_events(sym, t, 120)) AS n_events
-FROM trades_embeddings
-WHERE recon_score > 1.0
-LIMIT 5;
-```
-
-You could *almost* do this with `url()`. The differences that make it a
-UDF:
-
-- **Parallel fan-out.** A `ThreadPoolExecutor` fires both requests at
-  once and merges the result in a single Python call. Chained `url()`
-  calls in SQL serialize them.
-- **Auth in env.** The Polygon API key is read from
-  `POLYGON_API_KEY` at pool-process startup. It never appears in SQL.
-- **Per-process LRU cache.** Each pool worker keeps recent results
-  keyed by `(sym, minute, window)`. The same trade hovered twice in the
-  UI costs one API call, not two.
-- **Connection reuse.** A long-lived `requests.Session()` per process
-  keeps HTTP connections alive for the duration of that worker, which
-  is hours.
-
-### `classify_trade`
-
-Given `(sym, t)`, fetches context via `nearby_events`'s internals, then
-asks **Anthropic Claude** to classify the most likely cause of the
-anomalous trade. Returns a typed tuple:
-
-```sql
-WITH classify_trade('LLY', 1778777944818) AS c
-SELECT c.1 AS cause, c.2 AS confidence, c.3 AS summary;
-```
-
-The cause is constrained to a fixed taxonomy: `earnings`, `m_and_a`,
-`halt`, `rumor`, `sector_move`, `block_trade`, `no_news_found`. We
-enforce this via Anthropic's **tool-use** mechanism. The model is
-required to call a tool whose `input_schema` includes an `enum` on the
-`cause` field, so the response is guaranteed to be parseable and the
-cause is guaranteed to be one of the known values. No regex parsing of
-free-form prose, no "the model returned something close to 'earnings'
-but with extra words" follow-up logic.
-
-In the webapp, this drives a **"Why anomalous?"** panel inside the
-similarity modal. When you open a trade, the panel hits both UDFs in
-parallel and shows:
-
-- A badge with the classified cause and a confidence number
-- A 1–2 sentence summary written by the model
-- A short list of the news headlines and filings that drove the call
-
-![Similarity modal showing the Why-anomalous panel with cause badge, summary, and event list](docs/images/why-anomalous.png)
-
-### Why this matters
-
-`url()` has been in ClickHouse for years and it's good for ad-hoc
-fetches. What network-access UDFs add is the rest of the picture:
-stateful clients, auth lifecycle, multi-step pipelines, structured
-LLM output, and per-process caching. The boundary between "code that
-needs to run" and "data that needs to be queried" gets thinner.
-
-You can put a 200-line Python function with three API calls and an LLM
-prompt into a `SELECT`. Nobody else has to learn it exists.
-
 ## The webapp
 
 The webapp is a Next.js + Click UI + Highcharts demo. It consumes
@@ -448,6 +358,103 @@ millions because of their massive share sizes.
 
 They'd dominate every other view if we didn't filter them out everywhere
 else. Here they get their own page.
+
+## One more thing: network-access UDFs (private beta)
+
+Everything you've seen so far runs on the deterministic path. `embed_trade`
+scores rows at ingest, baselines refresh hourly, the webapp reads
+pre-computed tables. No external calls anywhere on the read path. That's
+the shape you want for the load-bearing pieces: cheap, predictable, no
+upstream that can disappear on you.
+
+But once a trade has been flagged as anomalous, the obvious next
+question is *why*. That answer lives outside ClickHouse — in news APIs,
+SEC filings, halt notices, social signals. To pull those in we need
+network access from the UDF.
+
+**Network-access executable UDFs are in private beta on ClickHouse
+Cloud.** Once enabled, the UDF runtime can make outbound HTTPS calls to
+any allowed host. We added two new UDFs in this repo to use it:
+
+### `nearby_events`
+
+Given `(sym, t, window_min)`, calls two external sources and returns a
+JSON array of events near that trade time:
+
+1. **Polygon News API** (Polygon recently rebranded as **Massive**;
+   `api.polygon.io` endpoints still respond as before).
+2. **SEC EDGAR** (free, public, no API key).
+
+```sql
+SELECT
+    sym,
+    JSONLength(nearby_events(sym, t, 120)) AS n_events
+FROM trades_embeddings
+WHERE recon_score > 1.0
+LIMIT 5;
+```
+
+You could *almost* do this with `url()`. The differences that make it a
+UDF:
+
+- **In-process composition.** Polygon's results and EDGAR's filings get
+  deduped, sorted, and capped in a single Python call. Chaining two
+  `url()` calls in SQL would force the same logic into a `UNION ALL`
+  with downstream `arrayJoin`/`groupArray` plumbing — workable, but
+  uglier.
+- **Auth in env.** The Polygon API key is read from
+  `POLYGON_API_KEY` at pool-process startup. It never appears in SQL.
+- **Per-process LRU cache.** Each pool worker keeps recent results
+  keyed by `(sym, minute, window)`. The same trade hovered twice in the
+  UI costs one API call, not two.
+- **Connection reuse.** A long-lived `requests.Session()` per process
+  keeps HTTP connections alive for the duration of that worker, which
+  is hours.
+
+### `classify_trade`
+
+Given `(sym, t)`, fetches context via `nearby_events`'s internals, then
+asks **Anthropic Claude** to classify the most likely cause of the
+anomalous trade. Returns a typed tuple:
+
+```sql
+WITH classify_trade('LLY', 1778777944818) AS c
+SELECT c.1 AS cause, c.2 AS confidence, c.3 AS summary;
+```
+
+The cause is constrained to a fixed taxonomy: `earnings`, `m_and_a`,
+`halt`, `rumor`, `sector_move`, `block_trade`, `no_news_found`. We
+enforce this via Anthropic's **tool-use** mechanism. The model is
+required to call a tool whose `input_schema` includes an `enum` on the
+`cause` field, so the response is guaranteed to be parseable and the
+cause is guaranteed to be one of the known values. No regex parsing of
+free-form prose, no "the model returned something close to 'earnings'
+but with extra words" follow-up logic.
+
+Remember the similarity modal from the webapp? `classify_trade` and
+`nearby_events` drive a **"Why anomalous?"** panel pinned to the top of
+that modal. When you open a trade, the panel hits both UDFs in parallel
+and shows:
+
+- A badge with the classified cause and a confidence number
+- A 1–2 sentence summary written by the model
+- A short list of the news headlines and filings that drove the call
+
+![Similarity modal showing the Why-anomalous panel with cause badge, summary, and event list](docs/images/why-anomalous.png)
+
+### Why this matters
+
+`url()` has been in ClickHouse for years and it's good for ad-hoc
+fetches. What network-access UDFs add is the rest of the picture:
+stateful clients, auth lifecycle, multi-step pipelines, structured
+LLM output, and per-process caching. The boundary between "code that
+needs to run" and "data that needs to be queried" gets thinner.
+
+You can put a 200-line Python function with three API calls and an LLM
+prompt into a `SELECT`. Nobody else has to learn it exists.
+
+**Want to try it on your cluster?** Network-access UDFs are in private
+beta — reach out to ClickHouse Cloud support to get it enabled!
 
 ## What's interesting about this
 
